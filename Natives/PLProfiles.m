@@ -5,8 +5,23 @@
 static PLProfiles* current;
 NSNotificationName const PLProfilesDidChangeNotification = @"PLProfilesDidChange";
 
-@interface PLProfiles()
-@end
+static NSString *PLSanitizedProfileFolderName(NSString *name) {
+    NSString *folder = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"] invertedSet];
+    folder = [[folder componentsSeparatedByCharactersInSet:invalid] componentsJoinedByString:@"_"];
+    while ([folder containsString:@"__"]) folder = [folder stringByReplacingOccurrencesOfString:@"__" withString:@"_"];
+    folder = [folder stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"_"]];
+    return folder.length ? folder : @"instance";
+}
+
+static NSString *PLLoaderDirectoryForVersionID(NSString *versionID) {
+    NSString *identifier = (versionID ?: @"").lowercaseString;
+    if ([identifier hasPrefix:@"fabric-loader-"] || [identifier containsString:@"-fabric-"]) return @"fabric";
+    if ([identifier hasPrefix:@"quilt-loader-"] || [identifier containsString:@"-quilt-"]) return @"quilt";
+    if ([identifier hasPrefix:@"neoforge-"] || [identifier containsString:@"-neoforge-"]) return @"neoforge";
+    if ([identifier hasPrefix:@"forge-"] || [identifier containsString:@"-forge-"]) return @"forge";
+    return @"vanilla";
+}
 
 @implementation PLProfiles
 
@@ -23,13 +38,9 @@ NSNotificationName const PLProfilesDidChangeNotification = @"PLProfilesDidChange
 }
 
 + (NSString *)defaultGameDirectoryForProfileName:(NSString *)name versionID:(NSString *)versionID {
-    NSString *folder = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"] invertedSet];
-    folder = [[folder componentsSeparatedByCharactersInSet:invalid] componentsJoinedByString:@"_"];
-    while ([folder containsString:@"__"]) folder = [folder stringByReplacingOccurrencesOfString:@"__" withString:@"_"];
-    folder = [folder stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"_"]];
-    if (!folder.length) folder = @"instance";
-    return [NSString stringWithFormat:@"vanilla/%@", folder];
+    NSString *folder = PLSanitizedProfileFolderName(name);
+    NSString *loaderDirectory = PLLoaderDirectoryForVersionID(versionID);
+    return [NSString stringWithFormat:@"%@/%@", loaderDirectory, folder];
 }
 
 + (PLProfiles *)current {
@@ -48,7 +59,6 @@ NSNotificationName const PLProfilesDidChangeNotification = @"PLProfilesDidChange
     if ([key isEqual:@"renderer"]) return @"misg-rendered";
     NSString *value = profile[key];
     if (value.length > 0) {
-        //NSDebugLog(@"[PLProfiles] Applying %@: \"%@\"", key, value);
         return value;
     }
 
@@ -83,20 +93,44 @@ NSNotificationName const PLProfilesDidChangeNotification = @"PLProfilesDidChange
     }
 
     NSMutableDictionary *profiles = [self.profileDict[@"profiles"] mutableCopy];
+    if (![profiles isKindOfClass:NSMutableDictionary.class]) profiles = [NSMutableDictionary new];
     BOOL migratedGameDirectories = NO;
+    NSString *instanceRoot = [NSString stringWithFormat:@"%s/instances/%@", getenv("AME_HOME"), getPrefObject(@"general.game_directory") ?: @"default"];
+    NSFileManager *fileManager = NSFileManager.defaultManager;
+
     for (NSString *key in profiles.allKeys) {
         id rawProfile = profiles[key];
         if (![rawProfile isKindOfClass:NSDictionary.class]) continue;
         NSMutableDictionary *profile = [rawProfile mutableCopy];
+        NSString *profileName = [profile[@"name"] isKindOfClass:NSString.class] ? profile[@"name"] : key;
+        NSString *versionID = [profile[@"lastVersionId"] isKindOfClass:NSString.class] ? profile[@"lastVersionId"] : @"latest-release";
         NSString *gameDirectory = [profile[@"gameDir"] isKindOfClass:NSString.class] ? profile[@"gameDir"] : nil;
-        if (!gameDirectory.length || [gameDirectory isEqualToString:@"."]) {
-            NSString *profileName = [profile[@"name"] isKindOfClass:NSString.class] ? profile[@"name"] : key;
-            NSString *versionID = [profile[@"lastVersionId"] isKindOfClass:NSString.class] ? profile[@"lastVersionId"] : @"latest-release";
-            profile[@"gameDir"] = [PLProfiles defaultGameDirectoryForProfileName:profileName versionID:versionID];
+        NSString *newDefaultDirectory = [PLProfiles defaultGameDirectoryForProfileName:profileName versionID:versionID];
+        NSString *legacyVanillaDirectory = [NSString stringWithFormat:@"vanilla/%@", PLSanitizedProfileFolderName(profileName)];
+        BOOL shouldMigrate = !gameDirectory.length || [gameDirectory isEqualToString:@"."] || [gameDirectory isEqualToString:legacyVanillaDirectory];
+
+        if (shouldMigrate) {
+            if ([gameDirectory isEqualToString:legacyVanillaDirectory] && ![newDefaultDirectory isEqualToString:legacyVanillaDirectory]) {
+                NSString *sourcePath = [instanceRoot stringByAppendingPathComponent:legacyVanillaDirectory];
+                NSString *destinationPath = [instanceRoot stringByAppendingPathComponent:newDefaultDirectory];
+                BOOL sourceIsDirectory = NO;
+                BOOL destinationExists = [fileManager fileExistsAtPath:destinationPath];
+                if ([fileManager fileExistsAtPath:sourcePath isDirectory:&sourceIsDirectory] && sourceIsDirectory && !destinationExists) {
+                    NSError *copyError = nil;
+                    if (![fileManager copyItemAtPath:sourcePath toPath:destinationPath error:&copyError]) {
+                        NSLog(@"[PLProfiles] Could not migrate profile data from %@ to %@: %@", sourcePath, destinationPath, copyError.localizedDescription ?: @"unknown error");
+                        continue;
+                    }
+                } else if (destinationExists) {
+                    continue;
+                }
+            }
+            profile[@"gameDir"] = newDefaultDirectory;
             profiles[key] = profile;
             migratedGameDirectories = YES;
         }
     }
+
     if (migratedGameDirectories) {
         self.profileDict[@"profiles"] = profiles;
         [self save];
