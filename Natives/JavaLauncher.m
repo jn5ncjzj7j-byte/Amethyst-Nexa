@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <libgen.h>
 #include <limits.h>
+#include <os/proc.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -445,17 +446,36 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
         && jliStat.st_size > 0;
 
     uint64_t physicalMemoryBytes = NSProcessInfo.processInfo.physicalMemory;
+    uint64_t physicalMemoryMB = physicalMemoryBytes / (1024ULL * 1024ULL);
     BOOL lowMemoryDevice = physicalMemoryBytes <= (6ULL * 1024ULL * 1024ULL * 1024ULL);
     setenv("AME_LOW_MEMORY_DEVICE", lowMemoryDevice ? "1" : "0", 1);
-    NSLog(@"[JavaLauncher] Device memory tier: %@ (physicalMemoryMB=%llu)", lowMemoryDevice ? @"low-memory" : @"standard", (unsigned long long)(physicalMemoryBytes / (1024ULL * 1024ULL)));
+    NSLog(@"[JavaLauncher] Device memory tier: %@ (physicalMemoryMB=%llu)", lowMemoryDevice ? @"low-memory" : @"standard", (unsigned long long)physicalMemoryMB);
 
     int allocmem;
     NSString *profileRAM = [PLProfiles resolveKeyForCurrentProfile:@"ramAllocation"];
-    if (profileRAM.length > 0 && ![profileRAM isEqualToString:@"auto"]) {
+    BOOL hasManualProfileRAM = profileRAM.length > 0 && ![profileRAM isEqualToString:@"auto"];
+    BOOL usesAutoRAM = !hasManualProfileRAM && getPrefBool(@"java.auto_ram");
+    BOOL hasIncreasedMemoryLimit = getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit");
+    if (hasManualProfileRAM) {
         allocmem = profileRAM.intValue;
-    } else if (getPrefBool(@"java.auto_ram")) {
-        CGFloat autoRatio = getEntitlementValue(@"com.apple.private.memorystatus") ? 0.35 : 0.20;
-        allocmem = roundf((NSProcessInfo.processInfo.physicalMemory >> 20) * autoRatio);
+    } else if (usesAutoRAM) {
+        uint64_t targetHeapMB = (physicalMemoryMB * 5ULL) / 8ULL;
+        uint64_t availableMemoryBytes = 0;
+        if (@available(iOS 13.0, *)) {
+            availableMemoryBytes = os_proc_available_memory();
+        }
+        if (availableMemoryBytes > 0) {
+            uint64_t availableMemoryMB = availableMemoryBytes / (1024ULL * 1024ULL);
+            uint64_t availableHeapBudgetMB = (availableMemoryMB * 3ULL) / 5ULL;
+            allocmem = (int)MIN(targetHeapMB, availableHeapBudgetMB);
+            NSLog(@"[JavaLauncher] Auto RAM target=%llu MB (62.5%% of physical RAM), processAvailable=%llu MB, heapBudget=%llu MB, selected=%d MB", (unsigned long long)targetHeapMB, (unsigned long long)availableMemoryMB, (unsigned long long)availableHeapBudgetMB, allocmem);
+            [RendererCrashTracker recordDiagnosticEvent:[NSString stringWithFormat:@"AUTO_RAM targetMB=%llu availableMB=%llu nativeHeadroomMB=%llu selectedHeapMB=%d", (unsigned long long)targetHeapMB, (unsigned long long)availableMemoryMB, (unsigned long long)(availableMemoryMB - availableHeapBudgetMB), allocmem]];
+        } else {
+            CGFloat fallbackRatio = getEntitlementValue(@"com.apple.private.memorystatus") ? 0.35 : 0.20;
+            allocmem = (int)roundf((double)physicalMemoryMB * fallbackRatio);
+            NSLog(@"[JavaLauncher] Auto RAM availability is unavailable; using conservative fallback=%d MB", allocmem);
+            [RendererCrashTracker recordDiagnosticEvent:[NSString stringWithFormat:@"AUTO_RAM_FALLBACK physicalMB=%llu ratio=%.2f selectedHeapMB=%d", (unsigned long long)physicalMemoryMB, fallbackRatio, allocmem]];
+        }
     } else {
         allocmem = getPrefInt(@"java.allocated_memory");
     }
@@ -465,9 +485,8 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
         allocmem = 768;
         [RendererCrashTracker recordDiagnosticEvent:[NSString stringWithFormat:@"LEGACY_ZINK_HEAP_LIMIT requestedHeapMB=%d cappedHeapMB=%d", requestedAllocmem, allocmem]];
     }
-    BOOL hasIncreasedMemoryLimit = getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit");
-    int safeHeapLimit = (int)roundf((NSProcessInfo.processInfo.physicalMemory >> 20) * 0.35);
-    if (!hasIncreasedMemoryLimit && allocmem > safeHeapLimit) {
+    int safeHeapLimit = (int)roundf((double)physicalMemoryMB * 0.35);
+    if (!hasIncreasedMemoryLimit && !usesAutoRAM && allocmem > safeHeapLimit) {
         allocmem = safeHeapLimit;
         [RendererCrashTracker recordDiagnosticEvent:[NSString stringWithFormat:@"MEMORY_SAFETY_LIMIT requestedHeapMB=%d cappedHeapMB=%d reason=no increased-memory-limit entitlement", requestedAllocmem, allocmem]];
     }
