@@ -1,3 +1,11 @@
+## NEXA home layout restoration — 2026-12-12
+- Restore the missing version selector and large Play button directly below the Minecraft hero banner.
+- Restore the Minecraft version, Java runtime, renderer, and memory information cards on the Home screen.
+- Align the GitHub, Discord, and Changelog shortcuts to the lower-left area of the sidebar, beneath the clock and date.
+- Keep the account selector in the upper-right navigation area and retain only Home, Versions, and Settings as sidebar navigation rows.
+- Keep the Mods, Resource Packs, Shaders, and News & Updates sections.
+- Source changes are committed; CI and physical iPad layout verification are still required.
+
 ## Loader-specific Minecraft profile directories — 2026-12-12
 - New automatically managed profiles now use separate directories for Vanilla, Fabric, Quilt, Forge, and NeoForge instead of placing every profile under `vanilla/`.
 - Existing profiles whose directory exactly matches the launcher's old automatically generated `vanilla/<profile-name>` path are migrated to the loader-specific path.
