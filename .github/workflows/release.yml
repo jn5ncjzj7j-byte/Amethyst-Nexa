@@ -5,85 +5,34 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    name: Release build
-    strategy:
-      matrix:
-        include:
-          - platform: 2
-            platform_name: ios
-          - platform: 3
-            platform_name: tvos
-          - platform: 7
-            platform_name: iossimulator
-          - platform: 8
-            platform_name: tvossimulator
-    
+    name: Build iOS IPA
     runs-on: macos-15
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Checkout repository submodules
-        run: git submodule update --init --recursive
+        with:
+          submodules: recursive
 
       - name: Install build dependencies
         run: |
+          set -euo pipefail
           brew install make cmake ldid
           brew install --cask temurin@8
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
-      - name: Get gl4es latest commit hash
-        id: gl4es-sha
-        run: echo "::set-output name=sha::$(echo $(git ls-remote https://github.com/PojavLauncherTeam/gl4es-114-extra refs/heads/master | grep -io '^\S*'))"
-        shell: bash
-
-      - name: Cache gl4es
-        uses: actions/cache@v4
-        if: false # use gl4es 1.1.5
-        id: gl4es-cache
-        with:
-          path: gl4es/libs
-          key: gl4es-holy-ios-shared-2-${{ steps.gl4es-sha.outputs.sha }}
-
-      - name: Get gl4es
-        if: false && steps.gl4es-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: 'PojavLauncherTeam/gl4es-114-extra'
-          path: 'gl4es'
-
-      - name: Build gl4es
-        if: false && steps.gl4es-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          cd gl4es
-          git config --global user.email "github-actions@users.noreply.github.com"
-          git config --global user.name "github-actions"
-          export PATH=/opt/procursus/bin:$PATH
-          wget https://github.com/leetal/ios-cmake/raw/master/ios.toolchain.cmake
-          cmake -B build -DCMAKE_TOOLCHAIN_FILE=ios.toolchain.cmake -DDEFAULT_ES=2 \
-            -DNOX11=ON -DNOEGL=OFF -DSTATICLIB=OFF -DPLATFORM=OS64 \
-            -DCMAKE_C_FLAGS=-Wno-error=implicit-function-declaration
-          cmake --build build --config RelWithDebInfo --target GL
-          cp -R lib/libGL.dylib ../Natives/resources/Frameworks/libgl4es_114.dylib
-          
-      - name: Push gl4es
-        if: false && github.event != 'pull_request' && github.ref_name == 'main' && steps.gl4es-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          git add Natives/resources/Frameworks/libgl4es_114.dylib
-          git commit -am "CI: Update gl4es"
-          git push
-          
       - name: Get JRE8
         uses: dawidd6/action-download-artifact@v2
         with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
+          github_token: ${{ github.token }}
           workflow: build.yml
           path: depends
           workflow_conclusion: success
@@ -95,7 +44,7 @@ jobs:
       - name: Get JRE17
         uses: dawidd6/action-download-artifact@v2
         with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
+          github_token: ${{ github.token }}
           workflow: build.yml
           path: depends
           workflow_conclusion: success
@@ -107,7 +56,7 @@ jobs:
       - name: Get JRE21
         uses: dawidd6/action-download-artifact@v2
         with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
+          github_token: ${{ github.token }}
           workflow: build.yml
           path: depends
           workflow_conclusion: completed
@@ -116,39 +65,60 @@ jobs:
           branch: buildjre17-21
           name: jre21-ios-aarch64
 
-      - name: Build for ${{ matrix.platform_name }}
-        env:
-          password: ${{ secrets.ELLIE_MINI_SECRET }}
+      - name: Build iOS IPA
         run: |
+          set -euo pipefail
           export PATH=/opt/procursus/bin:/opt/homebrew/bin:$PATH
           export RUNNER=1
-          if [ "${{ matrix.platform_name }}" == "ios" ]; then
-            # Build ipa and tipa for iOS
-            gmake -j$(sysctl -n hw.ncpu) dsym package PLATFORM=${{ matrix.platform }}
-            gmake -j$(sysctl -n hw.ncpu) dsym package PLATFORM=${{ matrix.platform }} TROLLSTORE_JIT_ENT=1
-          elif [ "${{ matrix.platform_name }}" == "tvos" ]; then
-            # Build tipa only for tvOS
-            gmake -j$(sysctl -n hw.ncpu) dsym package PLATFORM=${{ matrix.platform }} TROLLSTORE_JIT_ENT=1
+          gmake -j"$(sysctl -n hw.ncpu)" dsym package PLATFORM=2
+
+      - name: Validate and prepare release IPA
+        id: ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^VERSION[[:space:]]*:=[[:space:]]*//p' Makefile | head -n 1)"
+          test -n "$version"
+          shopt -s nullglob
+          ipas=(artifacts/com.misg.amethyst-*-ios.ipa)
+          if [ "${#ipas[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one iOS IPA, found ${#ipas[@]}"
+            exit 1
+          fi
+          ipa="${ipas[0]}"
+          test -s "$ipa"
+          unzip -tq "$ipa"
+          mkdir -p "$RUNNER_TEMP/release"
+          release_ipa="$RUNNER_TEMP/release/Amethyst-MISG-$version.ipa"
+          cp "$ipa" "$release_ipa"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "path=$release_ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Publish IPA to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${{ steps.ipa.outputs.version }}-build.${{ github.run_number }}"
+          title="Amethyst MISG ${{ steps.ipa.outputs.version }} (Build ${{ github.run_number }})"
+          asset="${{ steps.ipa.outputs.path }}#Amethyst-MISG-${{ steps.ipa.outputs.version }}.ipa"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$asset" --clobber
           else
-            # Build ipa only for everything else
-            gmake -j$(sysctl -n hw.ncpu) dsym package PLATFORM=${{ matrix.platform }}
+            gh release create "$tag" "$asset" \
+              --title "$title" \
+              --notes "Automated iOS IPA build from commit $GITHUB_SHA." \
+              --target "$GITHUB_SHA" \
+              --prerelease
           fi
 
-      - name: Upload regular ipa
-        uses: actions/upload-artifact@v4
-        with:
-          name: net.kdt.pojavlauncher-${{ matrix.platform_name }}.ipa
-          path: artifacts/net.kdt.pojavlauncher-*-${{ matrix.platform_name }}.ipa
-
-      - name: Upload regular tipa
-        uses: actions/upload-artifact@v4
-        with:
-          name: net.kdt.pojavlauncher-${{ matrix.platform_name }}.tipa
-          path: artifacts/net.kdt.pojavlauncher-*-${{ matrix.platform_name }}-trollstore.tipa
-
-      - name: Upload PojavLauncher.dSYM
-        uses: actions/upload-artifact@v4
-        if: matrix.platform_name == 'ios'
-        with:
-          name: PojavLauncher.dSYM
-          path: artifacts/PojavLauncher.dSYM
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "### iOS Release"
+            echo "- Version: ${{ steps.ipa.outputs.version }}"
+            echo "- Release tag: v${{ steps.ipa.outputs.version }}-build.${{ github.run_number }}"
+            echo "- Asset: Amethyst-MISG-${{ steps.ipa.outputs.version }}.ipa"
+            echo "- The IPA is uploaded directly to GitHub Releases, not wrapped as an Actions ZIP artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
