@@ -19,14 +19,6 @@ on:
         default: '2'
         type: string
 
-concurrency:
-  group: >-
-    ${{ github.workflow }}-${{
-    github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
-    github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) ||
-    format('push-{0}', github.ref_name) }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
