@@ -1,3 +1,10 @@
+## Loader-specific Minecraft profile directories — 2026-12-12
+- New automatically managed profiles now use separate directories for Vanilla, Fabric, Quilt, Forge, and NeoForge instead of placing every profile under `vanilla/`.
+- Existing profiles whose directory exactly matches the launcher's old automatically generated `vanilla/<profile-name>` path are migrated to the loader-specific path.
+- Existing profile data is copied to the new location before the profile path is changed. If a destination already exists or the copy fails, the old profile path is retained to avoid hiding or overwriting existing data.
+- User-customized game directories are preserved.
+- Source changes are committed; CI and physical iPad installation/testing are still required.
+
 ## VSync frame-pacing and presentation latency — 2026-12-12
 - Limit native Vulkan's in-flight Metal drawables to two when the layer exposes a larger queue, reducing the number of older frames that can wait ahead of the newest frame.
 - Set the input/FPS display link from the actual screen refresh capability instead of requesting 120 Hz on a 60 Hz iPad.
