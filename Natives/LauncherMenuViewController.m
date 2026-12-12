@@ -146,6 +146,7 @@
     ]];
 
     [self buildHero];
+    [self buildLaunchControls];
     [self buildMetadata];
     [self buildFeatureSection];
     [self buildNewsCard];
@@ -379,12 +380,15 @@
     row.axis = UILayoutConstraintAxisHorizontal;
     row.spacing = 10;
     row.distribution = UIStackViewDistributionFillEqually;
+    UILabel *versionValueLabel = nil;
     UILabel *runtimeValueLabel = nil;
     UILabel *rendererValueLabel = nil;
     UILabel *ramValueLabel = nil;
+    [row addArrangedSubview:[self metadataCardWithTitle:@"Version" valueLabel:&versionValueLabel symbol:@"cube.fill"]];
     [row addArrangedSubview:[self metadataCardWithTitle:@"Java" valueLabel:&runtimeValueLabel symbol:@"cup.and.saucer.fill"]];
     [row addArrangedSubview:[self metadataCardWithTitle:@"Renderer" valueLabel:&rendererValueLabel symbol:@"display"]];
     [row addArrangedSubview:[self metadataCardWithTitle:@"Memory" valueLabel:&ramValueLabel symbol:@"memorychip"]];
+    self.versionValueLabel = versionValueLabel;
     self.runtimeValueLabel = runtimeValueLabel;
     self.rendererValueLabel = rendererValueLabel;
     self.ramValueLabel = ramValueLabel;
@@ -537,6 +541,7 @@
     NSUInteger rendererIndex = [rendererKeys indexOfObject:rendererKey];
     NSString *renderer = rendererIndex != NSNotFound && rendererIndex < rendererNames.count ? rendererNames[rendererIndex] : rendererKey;
     NSString *ram = getPrefBool(@"java.auto_ram") ? @"Auto" : [NSString stringWithFormat:@"%ld MB", (long)getPrefInt(@"java.allocated_memory")];
+    self.versionValueLabel.text = version;
     self.runtimeValueLabel.text = runtime;
     self.rendererValueLabel.text = renderer;
     self.ramValueLabel.text = ram;
@@ -553,7 +558,7 @@
         }
         CGFloat effectiveWidth = MAX(0, availableWidth - sidebarInset);
         UILayoutConstraintAxis launchAxis = effectiveWidth < 620 ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
-        UILayoutConstraintAxis metadataAxis = effectiveWidth < 680 ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+        UILayoutConstraintAxis metadataAxis = effectiveWidth < 560 ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
         UILayoutConstraintAxis featureAxis = effectiveWidth < 820 ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
         if (self.launchRow.axis != launchAxis) self.launchRow.axis = launchAxis;
         if (self.metadataRow.axis != metadataAxis) self.metadataRow.axis = metadataAxis;
@@ -856,9 +861,8 @@
     CGFloat buttonGap = 10;
     CGFloat buttonWidth = MIN(50, MAX(42, (sidebarWidth - 64 - buttonGap * 2) / 3.0));
     CGFloat totalWidth = buttonWidth * 3 + buttonGap * 2;
-    CGFloat centeredStartX = (sidebarWidth - totalWidth) / 2.0 + 14;
     CGFloat maximumStartX = MAX(12, sidebarWidth - totalWidth - 12);
-    CGFloat startX = MIN(MAX(16, centeredStartX), maximumStartX);
+    CGFloat startX = MIN(24, maximumStartX);
     self.jitStatusLabel.frame = CGRectMake(startX, 90, totalWidth, 22);
     for (UIView *view in self.nexaFooterView.subviews) {
         if (![view isKindOfClass:UIButton.class]) continue;
