@@ -1,6 +1,7 @@
 #import "PickTextField.h"
 #import "UIKit+hook.h"
 #import "utils.h"
+#import <dlfcn.h>
 
 @interface PickViewController : UIViewController
 @property(nonatomic, assign) UITextField *textField;
@@ -51,7 +52,8 @@
 }
 
 - (BOOL)prefersPopoverPresentation {
-    BOOL hasLiquidGlass = _UISolariumEnabled && _UISolariumEnabled();
+    BOOL (*isSolariumEnabled)(void) = (BOOL (*)(void))dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
+    BOOL hasLiquidGlass = isSolariumEnabled ? isSolariumEnabled() : NO;
     return hasLiquidGlass || NSProcessInfo.processInfo.isMacCatalystApp;
 }
 
